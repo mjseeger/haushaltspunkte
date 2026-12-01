@@ -1,7 +1,7 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Nur diese zwei E-Mail-Adressen dürfen die Daten lesen und ändern.
+    // Euer Haushalt: Nur diese zwei E-Mail-Adressen dürfen die Daten lesen und ändern.
     // Trage hier eure beiden Adressen ein (klein geschrieben).
     function erlaubt() {
       return request.auth != null
@@ -9,6 +9,13 @@ service cloud.firestore {
     }
     match /{document=**} {
       allow read, write: if erlaubt();
+    }
+
+    // Weitere Haushalte per Link (?h=<id>): Wer den Link hat, kommt ohne Konto rein
+    // (anonyme Anmeldung). Die ID ist lang und zufällig; Haushalte können nicht
+    // aufgelistet werden, man sieht also nur den eigenen.
+    match /households/{hid}/{rest=**} {
+      allow read, write: if request.auth != null && hid.matches('[A-Za-z0-9]{20,40}');
     }
   }
 }

@@ -198,7 +198,7 @@ input[type=text],input[type=email],input[type=password]{font:inherit;font-size:1
   </div>
   <div class="view" id="viewShop" hidden>
     <form class="shopadd" id="shopForm">
-      <input type="text" id="shopInput" placeholder="Was fehlt? z.B. Katzenstreu" maxlength="80" autocomplete="off" enterkeyhint="send" aria-label="Neuer Eintrag">
+      <input type="text" id="shopInput" placeholder="Was fehlt?" maxlength="80" autocomplete="off" enterkeyhint="send" aria-label="Neuer Eintrag">
       <button type="submit" class="btn primary">Dazu</button>
     </form>
     <ul class="shoplist" id="shopList"></ul>
@@ -213,7 +213,7 @@ input[type=text],input[type=email],input[type=password]{font:inherit;font-size:1
 
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
-import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut }
+import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signInAnonymously, signOut }
   from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
 import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, collection, onSnapshot,
   setDoc, updateDoc, deleteDoc, getDoc, deleteField }
@@ -235,8 +235,23 @@ const monthKey = (d=new Date()) => d.getFullYear()+'-'+pad(d.getMonth()+1);
 function weekStartKey(){ const d=new Date(); d.setDate(d.getDate()-((d.getDay()+6)%7)); return dayKey(d); }
 const lsGet = k => { try { return localStorage.getItem(k); } catch(e){ return null; } };
 const lsSet = (k,v) => { try { localStorage.setItem(k,v); } catch(e){} };
+const lsDel = k => { try { localStorage.removeItem(k); } catch(e){} };
 
-const S = { uid:null, me:lsGet('hp.me'), names:{a:'Person 1',b:'Person 2'}, tasks:[], months:{}, shop:[], period:lsGet('hp.period')||'week',
+/* ---------- Haushalt ----------
+   Ohne Link: euer bisheriger Haushalt (Anmeldung per E-Mail, Daten wie bisher).
+   Mit Link (?h=…): ein eigener Haushalt unter households/<id>, Zugang ohne Konto. */
+const HID_OK = h => typeof h==='string' && /^[A-Za-z0-9]{20,40}$/.test(h);
+const qs = new URLSearchParams(location.search);
+const HID = HID_OK(qs.get('h')) ? qs.get('h') : (HID_OK(lsGet('hp.hid')) ? lsGet('hp.hid') : null);
+const INVITE = HID && qs.get('a') && qs.get('b') ? {a:qs.get('a').trim().slice(0,20), b:qs.get('b').trim().slice(0,20)} : null;
+if (HID){ lsSet('hp.hid', HID); if (location.search !== '?h='+HID) history.replaceState(null, '', '/?h='+HID); }
+const ME_KEY = HID ? 'hp.me.'+HID : 'hp.me';
+const P = seg => HID ? ['households', HID, ...seg] : seg;
+const dref = (...seg) => doc(db, ...P(seg));
+const cref = name => collection(db, ...P([name]));
+const shareLink = () => location.origin + '/?h=' + HID;
+
+const S = { uid:null, me:lsGet(ME_KEY), names:{a:'Person 1',b:'Person 2'}, tasks:[], months:{}, shop:[], period:lsGet('hp.period')||'week',
   tab:lsGet('hp.tab')||'tasks', dragging:false, dirty:false, loaded:{tasks:false,names:false,me:false,shop:false}, unsubs:[] };
 const other = w => w==='a'?'b':'a';
 const rep = t => t.repeat || (t.daily ? 'daily' : 'none');
@@ -286,7 +301,7 @@ function render(){
   const done = tasks.filter(t => rep(t)!=='none' && doneEntry(t));
   const ol = $('#openList');
   if (!S.loaded.tasks) ol.innerHTML = '<li class="empty">Aufgaben werden geladen …</li>';
-  else if (!open.length) ol.innerHTML = '<li class="empty">'+(S.tasks.length ? 'Alles erledigt. Schön!' : 'Noch keine Aufgaben. Tippe unten auf „+ Aufgabe“, z.B. „Katzenklo, täglich, 1 Punkt“.')+'</li>';
+  else if (!open.length) ol.innerHTML = '<li class="empty">'+(S.tasks.length ? 'Alles erledigt. Schön!' : 'Noch keine Aufgaben. Tippe unten auf „+ Aufgabe“, z.B. „Müll rausbringen, wöchentlich, 1 Punkt“.')+'</li>';
   else ol.innerHTML = open.map(t => `
     <li class="task" data-id="${esc(t.id)}">
       <div class="bg" aria-hidden="true"><span class="l">✓ ${esc(nm(me))}</span><span class="r">${esc(nm(other(me)))} ✓</span></div>
@@ -334,7 +349,7 @@ $('#shopForm').addEventListener('submit', async e=>{
   e.preventDefault();
   const inp=$('#shopInput'), text=inp.value.trim(); if(!text) return;
   inp.value=''; inp.focus();
-  try{ await setDoc(doc(db,'shopping',rid()), {text, done:false, createdAt:new Date().toISOString(), by:S.me||null}); }
+  try{ await setDoc(dref('shopping',rid()), {text, done:false, createdAt:new Date().toISOString(), by:S.me||null}); }
   catch(err){ toast('Konnte nicht speichern.'); inp.value=text; }
 });
 $('#shopList').addEventListener('click', async e=>{
@@ -342,10 +357,10 @@ $('#shopList').addEventListener('click', async e=>{
   const it=S.shop.find(x=>x.id===li.dataset.id); if(!it) return;
   try{
     if (e.target.closest('.del')){
-      await deleteDoc(doc(db,'shopping',it.id));
-      toast('„'+it.text+'“ gelöscht', ()=>setDoc(doc(db,'shopping',it.id), {text:it.text, done:!!it.done, createdAt:it.createdAt||new Date().toISOString(), by:it.by||null, doneAt:it.doneAt||null}));
+      await deleteDoc(dref('shopping',it.id));
+      toast('„'+it.text+'“ gelöscht', ()=>setDoc(dref('shopping',it.id), {text:it.text, done:!!it.done, createdAt:it.createdAt||new Date().toISOString(), by:it.by||null, doneAt:it.doneAt||null}));
     } else {
-      await updateDoc(doc(db,'shopping',it.id), {done:!it.done, doneAt: it.done ? null : new Date().toISOString()});
+      await updateDoc(dref('shopping',it.id), {done:!it.done, doneAt: it.done ? null : new Date().toISOString()});
     }
   }catch(err){ toast('Das hat nicht geklappt.'); }
 });
@@ -355,7 +370,7 @@ $('#shopClear').addEventListener('click', async ()=>{
     setTimeout(()=>{ b.classList.remove('sure'); b.textContent='Erledigte löschen'; }, 3000); return; }
   b.classList.remove('sure'); b.textContent='Erledigte löschen';
   const doneItems=S.shop.filter(i=>i.done);
-  try{ await Promise.all(doneItems.map(i=>deleteDoc(doc(db,'shopping',i.id)))); toast(doneItems.length+' erledigte Einträge gelöscht'); }
+  try{ await Promise.all(doneItems.map(i=>deleteDoc(dref('shopping',i.id)))); toast(doneItems.length+' erledigte Einträge gelöscht'); }
   catch(err){ toast('Löschen hat nicht geklappt.'); }
 });
 function setTab(t){
@@ -378,18 +393,18 @@ async function complete(t, who){
   const r = rep(t);
   const entry = {taskId:t.id, title:t.title, points:Number(t.points)||1, repeat:r, daily:r==='daily', day:dayKey(now), at:now.toISOString()};
   try {
-    const p = setDoc(doc(db,'months',key), {who, month:monthKey(now), entries:{[id]:entry}}, {merge:true});
+    const p = setDoc(dref('months',key), {who, month:monthKey(now), entries:{[id]:entry}}, {merge:true});
     toast('+'+entry.points+' für '+nm(who), () => undo(key, id));
     await p;
-    if (r==='none') await updateDoc(doc(db,'tasks',t.id), {done:true});
+    if (r==='none') await updateDoc(dref('tasks',t.id), {done:true});
   } catch(e){ toast('Konnte nicht speichern. Bitte nochmal versuchen.'); }
 }
 async function undo(docId, id){
   const e = S.months[docId]?.entries?.[id];
   try {
-    await updateDoc(doc(db,'months',docId), {['entries.'+id]: deleteField()});
+    await updateDoc(dref('months',docId), {['entries.'+id]: deleteField()});
     const t = e && S.tasks.find(x=>x.id===e.taskId);
-    if (t && rep(t)==='none') await updateDoc(doc(db,'tasks',t.id), {done:false});
+    if (t && rep(t)==='none') await updateDoc(dref('tasks',t.id), {done:false});
   } catch(err){ toast('Zurücknehmen hat nicht geklappt.'); }
 }
 
@@ -462,7 +477,7 @@ function editSheet(t){
   const isNew=!t; let pts = t ? (Number(t.points)||1) : 1; let r = t ? rep(t) : 'none';
   openSheet(`<h3>${isNew?'Neue Aufgabe':'Aufgabe bearbeiten'}</h3>
     <form id="tf" style="display:flex;flex-direction:column;gap:16px">
-    <label class="f" for="f-title">Was ist zu tun?<input type="text" id="f-title" maxlength="80" placeholder="z.B. Katzenklo sauber machen" value="${esc(t?.title||'')}" required></label>
+    <label class="f" for="f-title">Was ist zu tun?<input type="text" id="f-title" maxlength="80" placeholder="z.B. Müll rausbringen" value="${esc(t?.title||'')}" required></label>
     <div class="row"><span style="font-weight:600;font-size:.88rem">Punkte<br><span class="sub">Wie aufwändig ist es?</span></span>
       <div class="stepper"><button type="button" id="f-minus" aria-label="Weniger">−</button><output id="f-pts">${pts}</output><button type="button" id="f-plus" aria-label="Mehr">+</button></div></div>
     <div class="fgroup"><span>Wiederholen</span>
@@ -482,14 +497,14 @@ function editSheet(t){
   setRep(r);
   if(!isNew){ const del=$('#f-del'); del.onclick=async()=>{
     if(!del.classList.contains('sure')){ del.classList.add('sure'); del.textContent='Wirklich löschen?'; return; }
-    closeSheet(); try{ await deleteDoc(doc(db,'tasks',t.id)); toast('Aufgabe gelöscht'); }catch(e){ toast('Löschen hat nicht geklappt.'); } }; }
+    closeSheet(); try{ await deleteDoc(dref('tasks',t.id)); toast('Aufgabe gelöscht'); }catch(e){ toast('Löschen hat nicht geklappt.'); } }; }
   $('#tf').onsubmit=async ev=>{
     ev.preventDefault();
     const title=$('#f-title').value.trim(); if(!title) return;
     const daily = r==='daily'; closeSheet();
     try{
-      if(isNew){ await setDoc(doc(db,'tasks',rid()), {title, points:pts, repeat:r, daily, done:false, createdAt:new Date().toISOString()}); toast('„'+title+'“ hinzugefügt'); }
-      else await updateDoc(doc(db,'tasks',t.id), {title, points:pts, repeat:r, daily, done: r==='none' ? !!t.done : false});
+      if(isNew){ await setDoc(dref('tasks',rid()), {title, points:pts, repeat:r, daily, done:false, createdAt:new Date().toISOString()}); toast('„'+title+'“ hinzugefügt'); }
+      else await updateDoc(dref('tasks',t.id), {title, points:pts, repeat:r, daily, done: r==='none' ? !!t.done : false});
     }catch(e){ toast('Speichern hat nicht geklappt.'); }
   };
 }
@@ -504,17 +519,26 @@ function settingsSheet(first){
     <label class="f" for="s-a">Name Person 1<input type="text" id="s-a" maxlength="20" value="${esc(S.names.a)}"></label>
     <label class="f" for="s-b">Name Person 2<input type="text" id="s-b" maxlength="20" value="${esc(S.names.b)}"></label>
     <div class="btns"><button type="button" class="btn primary" id="s-save">Speichern</button></div>
-    ${first?'':'<button type="button" class="linkbtn" id="s-out">Abmelden</button>'}`);
+    ${HID?'<button type="button" class="btn" id="s-share">Link zum Teilen</button>':''}
+    ${first?'':HID?'<button type="button" class="linkbtn" id="s-leave">Haushalt auf diesem Gerät verlassen</button>':'<button type="button" class="linkbtn" id="s-out">Abmelden</button>'}`);
   sheet.querySelectorAll('.whogrid button').forEach(b=>b.onclick=()=>{ pick=b.dataset.w;
     sheet.querySelectorAll('.whogrid button').forEach(x=>x.setAttribute('aria-pressed', String(x===b))); });
   $('#s-out')?.addEventListener('click', ()=>{ closeSheet(); signOut(auth); });
+  $('#s-share')?.addEventListener('click', async ()=>{
+    const url=shareLink();
+    try{ if(navigator.share){ await navigator.share({title:'Haushaltspunkte', text:'Unser Haushalt in der Punkte-App:', url}); return; } }catch(e){ if(e && e.name==='AbortError') return; }
+    try{ await navigator.clipboard.writeText(url); toast('Link kopiert'); }catch(e){ toast(url); }
+  });
+  $('#s-leave')?.addEventListener('click', e=>{ const b=e.currentTarget;
+    if(!b.classList.contains('sure')){ b.classList.add('sure'); b.textContent='Wirklich verlassen? Zurück nur mit dem Link.'; return; }
+    lsDel('hp.hid'); lsDel(ME_KEY); location.replace('/'); });
   $('#s-save').onclick=async()=>{
     if(!pick){ toast('Bitte wähle, wer du bist.'); return; }
     const a=$('#s-a').value.trim()||'Person 1', b=$('#s-b').value.trim()||'Person 2';
-    S.me=pick; lsSet('hp.me',pick); closeSheet(); render();
+    S.me=pick; lsSet(ME_KEY,pick); closeSheet(); render();
     try{
-      if(a!==S.names.a || b!==S.names.b) await setDoc(doc(db,'config','names'), {a,b});
-      if(S.uid) await setDoc(doc(db,'members',S.uid), {who:pick});
+      if(a!==S.names.a || b!==S.names.b) await setDoc(dref('config','names'), {a,b});
+      if(S.uid) await setDoc(dref('members',S.uid), {who:pick});
     }catch(e){ toast('Speichern hat nicht geklappt.'); }
   };
 }
@@ -555,14 +579,16 @@ $('#login').onsubmit=async e=>{
 };
 
 function denied(){
-  $('#status').textContent='Dieses Konto hat keinen Zugriff. Prüfe, ob die E-Mail in den Freigaben (firestore.rules) steht.';
+  $('#status').textContent = HID ? 'Kein Zugriff auf diesen Haushalt. Ist der Link vollständig?'
+    : 'Dieses Konto hat keinen Zugriff. Prüfe, ob die E-Mail in den Freigaben (firestore.rules) steht.';
 }
-function startData(){
-  S.unsubs.push(onSnapshot(doc(db,'config','names'), s=>{ if(s.exists()){ const d=s.data(); S.names={a:d.a||'Person 1', b:d.b||'Person 2'}; } S.loaded.names=true; render(); maybeAskWho(); }, denied));
-  S.unsubs.push(onSnapshot(collection(db,'tasks'), s=>{ S.tasks=s.docs.map(d=>({id:d.id, ...d.data()})); S.loaded.tasks=true; $('#status').textContent=''; render(); }, denied));
-  S.unsubs.push(onSnapshot(collection(db,'months'), s=>{ const m={}; s.docs.forEach(d=>m[d.id]=d.data()); S.months=m; render(); }, ()=>{}));
-  S.unsubs.push(onSnapshot(collection(db,'shopping'), s=>{ S.shop=s.docs.map(d=>({id:d.id, ...d.data()})); S.loaded.shop=true; renderShop(); }, ()=>{}));
-  getDoc(doc(db,'members',S.uid)).then(s=>{ if(s.exists() && s.data().who){ S.me=s.data().who; lsSet('hp.me',S.me); } })
+async function startData(){
+  if (INVITE){ try{ const s=await getDoc(dref('config','names')); if(!s.exists()) await setDoc(dref('config','names'), INVITE); }catch(e){} }
+  S.unsubs.push(onSnapshot(dref('config','names'), s=>{ if(s.exists()){ const d=s.data(); S.names={a:d.a||'Person 1', b:d.b||'Person 2'}; } S.loaded.names=true; render(); maybeAskWho(); }, denied));
+  S.unsubs.push(onSnapshot(cref('tasks'), s=>{ S.tasks=s.docs.map(d=>({id:d.id, ...d.data()})); S.loaded.tasks=true; $('#status').textContent=''; render(); }, denied));
+  S.unsubs.push(onSnapshot(cref('months'), s=>{ const m={}; s.docs.forEach(d=>m[d.id]=d.data()); S.months=m; render(); }, ()=>{}));
+  S.unsubs.push(onSnapshot(cref('shopping'), s=>{ S.shop=s.docs.map(d=>({id:d.id, ...d.data()})); S.loaded.shop=true; renderShop(); }, ()=>{}));
+  getDoc(dref('members',S.uid)).then(s=>{ if(s.exists() && s.data().who){ S.me=s.data().who; lsSet(ME_KEY,S.me); } })
     .catch(()=>{}).finally(()=>{ S.loaded.me=true; render(); maybeAskWho(); });
 }
 function maybeAskWho(){ if(S.me || !S.loaded.names || !S.loaded.me || !scrim.hidden) return; settingsSheet(true); }
@@ -572,7 +598,9 @@ onAuthStateChanged(auth, user=>{
   if(user){
     S.uid=user.uid; $('#login').hidden=true; $('#app').hidden=false; setTab(S.tab); render(); startData();
   } else {
-    S.uid=null; S.loaded={tasks:false,names:false,me:false,shop:false}; $('#app').hidden=true; $('#fab').hidden=true; $('#login').hidden=false;
+    S.uid=null; S.loaded={tasks:false,names:false,me:false,shop:false}; $('#app').hidden=true; $('#fab').hidden=true;
+    if (HID){ signInAnonymously(auth).catch(err=>{ $('#app').hidden=false; $('#status').textContent='Anmeldung hat nicht geklappt ('+(err.code||'Fehler')+'). Bitte später nochmal öffnen.'; }); }
+    else $('#login').hidden=false;
   }
 });
 setInterval(()=>{ if(S._day!==dayKey()){ S._day=dayKey(); render(); } }, 60000); S._day=dayKey();
